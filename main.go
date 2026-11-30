@@ -29,6 +29,7 @@ import (
 	libsentry "github.com/bborbe/sentry"
 	"github.com/bborbe/service"
 	libtime "github.com/bborbe/time"
+	"github.com/getsentry/sentry-go"
 	"github.com/golang/glog"
 	"github.com/gorilla/mux"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -108,6 +109,7 @@ type application struct {
 	KafkaBrokers     libkafka.Brokers `required:"true"  arg:"kafka-brokers"     env:"KAFKA_BROKERS"       usage:"Comma-separated Kafka broker list"`
 	Stage            string           `required:"true"  arg:"stage"             env:"STAGE"               usage:"Deployment stage (dev|prod)"`
 	PollInterval     string           `required:"false" arg:"poll-interval"     env:"POLL_INTERVAL"       usage:"Poll interval (Go duration)"                                                                                                                                     default:"5m"`
+	RunOnce          bool             `required:"true"  arg:"run-once"          env:"RUN_ONCE"            usage:"run one poll cycle, then exit"                                                                                                                                    default:"false"`
 	RepoScope        string           `required:"false" arg:"repo-scope"        env:"REPO_SCOPE"          usage:"GitHub user/org scope"                                                                                                                                           default:"bborbe"`
 	BackfillDuration string           `required:"false" arg:"backfill-duration" env:"BACKFILL_DURATION"   usage:"On cold start, backdate the initial cursor by this duration (Go duration; empty disables)"                                                                       default:"720h"`
 	RepoAllowlist    string           `required:"false" arg:"repo-allowlist"    env:"REPO_ALLOWLIST"      usage:"Comma-separated host-qualified repo allowlist (host/owner/repo format); empty means allow-all"`
@@ -175,7 +177,7 @@ func (a *application) validateConfig(ctx context.Context) error {
 }
 
 //nolint:funlen // wires Run from validated config — extracting any chunk hurts readability without reducing complexity.
-func (a *application) Run(ctx context.Context, _ libsentry.Client) error {
+func (a *application) Run(ctx context.Context, sentryClient libsentry.Client) error {
 	if err := a.validateConfig(ctx); err != nil {
 		return errors.Wrap(ctx, err, "validate config")
 	}
@@ -288,6 +290,29 @@ func (a *application) Run(ctx context.Context, _ libsentry.Client) error {
 		Infof("github-dark-factory-watcher starting stage=%s scope=%s interval=%s listen=%s schema=%s", a.Stage, a.RepoScope, a.PollInterval, a.Listen, lib.GithubDarkFactoryV1SchemaID)
 
 	pollOnce := a.pollOnce(w)
+
+	if a.RunOnce {
+		// One poll cycle only. service.Run is CancelOnFirstFinishWait, so
+		// returning here tears the HTTP server and consumers down and the
+		// process exits 0 — the shape a Kubernetes Job needs. A failure is
+		// reported to Sentry and then returned, so the Job fails with its
+		// reason recorded rather than only an exit code; this deliberately
+		// does not go through runPollLoop, which would loop instead of
+		// returning.
+		glog.V(2).Infof("run-once enabled => single poll cycle")
+		if err := pollOnce(ctx); err != nil {
+			sentryClient.CaptureException(
+				err,
+				&sentry.EventHint{
+					Context:           ctx,
+					OriginalException: err,
+				},
+				sentry.NewScope(),
+			)
+			return err
+		}
+		return nil
+	}
 
 	// Order: poll → HTTP → command consumer (three run.Funcs).
 	return run.CancelOnFirstFinish(ctx,
