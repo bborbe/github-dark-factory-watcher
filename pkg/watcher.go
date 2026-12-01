@@ -84,7 +84,10 @@ func (w *watcher) Poll(ctx context.Context) error {
 	allPRs, abortReason := w.fetchAllPRs(ctx, cursorState.LastUpdatedAt)
 	if abortReason != "" {
 		w.metrics.IncPollCycle(abortReason)
-		return nil
+		// Return the abort as an error so a run-once Job fails instead of
+		// exiting 0 on a GitHub failure. The interval loop logs the error and
+		// continues, so its behaviour is unchanged.
+		return errors.Errorf(ctx, "poll aborted: %s", abortReason)
 	}
 
 	select {

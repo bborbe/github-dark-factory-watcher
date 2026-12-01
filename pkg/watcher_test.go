@@ -600,21 +600,24 @@ var _ = Describe("pkg.Watcher", func() {
 	})
 
 	Describe("GitHub search error", func() {
-		It("records github_error, does not save the cursor", func() {
-			ghClient.SearchPRsReturns(pkg.SearchResult{}, stderrors.New("network timeout"))
-			w := newTestWatcher(
-				ghClient,
-				createSender,
-				cursorPath,
-				startTime,
-				fakeMetrics,
-				allowAll,
-			)
-			Expect(w.Poll(ctx)).NotTo(HaveOccurred())
-			_, statErr := os.Stat(cursorPath)
-			Expect(os.IsNotExist(statErr)).To(BeTrue())
-			Expect(fakeMetrics.IncPollCycleArgsForCall(0)).To(Equal("github_error"))
-		})
+		It(
+			"records github_error and returns the abort as an error, does not save the cursor",
+			func() {
+				ghClient.SearchPRsReturns(pkg.SearchResult{}, stderrors.New("network timeout"))
+				w := newTestWatcher(
+					ghClient,
+					createSender,
+					cursorPath,
+					startTime,
+					fakeMetrics,
+					allowAll,
+				)
+				Expect(w.Poll(ctx)).To(HaveOccurred())
+				_, statErr := os.Stat(cursorPath)
+				Expect(os.IsNotExist(statErr)).To(BeTrue())
+				Expect(fakeMetrics.IncPollCycleArgsForCall(0)).To(Equal("github_error"))
+			},
+		)
 	})
 
 	Describe("GetPRDetails error", func() {
