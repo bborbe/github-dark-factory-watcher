@@ -5,6 +5,10 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+- chore: update github.com/bborbe/agent to v0.150.0, github.com/bborbe/http to v1.28.2, github.com/bborbe/kafka to v1.30.5, github.com/bborbe/maintainer to v0.52.2, github.com/onsi/ginkgo/v2 to v2.35.0
+
 ## v0.8.0
 
 - feat: add `RUN_ONCE` — the service runs exactly one poll cycle and returns, so `service.Run`'s `CancelOnFirstFinishWait` tears the process down and it exits 0; lets the component run as a Kubernetes Job instead of holding a pod around the clock. A failure is reported to Sentry and returned, so the Job fails with its reason recorded rather than only an exit code
