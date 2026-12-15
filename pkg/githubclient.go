@@ -113,25 +113,35 @@ type GitHubClient interface {
 // (status, rate-limit bucket, remaining, Retry-After, body snippet) via
 // logNon2xxV2 — the only record of whether a 429/403 is primary-quota
 // exhaustion or secondary rate limiting. go-github does not log at its HTTP
-// boundary, so without this line that evidence is lost. A nil httpClient is
+// boundary, so without this line that evidence is lost. The wrapped transport
+// also counts every call into the per-caller github_api_* counters via
+// apiMetrics; a nil apiMetrics disables that counting. A nil httpClient is
 // left unwrapped so the go-github default client still works.
-func NewGitHubClient(httpClient *http.Client, apiBaseURL string) GitHubClient {
+func NewGitHubClient(
+	httpClient *http.Client,
+	apiBaseURL string,
+	apiMetrics GitHubAPIMetrics,
+) GitHubClient {
 	if httpClient != nil {
 		inner := httpClient.Transport
 		if inner == nil {
 			inner = http.DefaultTransport
 		}
-		// Chain, outermost first: retry → log → limit → network. The retry sits
-		// outside the non-2xx log so every attempt is logged; the limiter is
-		// innermost so it bounds actual requests, and a retry re-acquires a slot
-		// rather than holding one across the wait.
+		// Chain, outermost first: retry → log → metrics → limit → network. The
+		// retry sits outside the non-2xx log so every attempt is logged; the
+		// metrics transport sits inside the retry so every attempt is counted;
+		// the limiter is innermost so it bounds actual requests, and a retry
+		// re-acquires a slot rather than holding one across the wait.
 		httpClient.Transport = libhttp.NewRoundTripperRetryWithBackoff(
 			&non2xxLoggingTransport{
-				inner: libhttp.NewRoundTripperLimitConcurrency(
-					inner,
-					githubAPIInflightBound,
-					nil,
-				),
+				inner: &githubAPIMetricsTransport{
+					inner: libhttp.NewRoundTripperLimitConcurrency(
+						inner,
+						githubAPIInflightBound,
+						nil,
+					),
+					metrics: apiMetrics,
+				},
 				log: logNon2xxV2,
 			},
 			libhttp.RetryBackoffOptions{},
