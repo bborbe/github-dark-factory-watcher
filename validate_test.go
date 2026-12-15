@@ -23,7 +23,7 @@ var _ = Describe("resolveAuth", func() {
 		GinkgoT().Setenv("PEM_KEY", "")
 
 		app := &application{}
-		client, err := app.resolveAuth(ctx)
+		client, _, err := app.resolveAuth(ctx)
 		Expect(err).To(HaveOccurred())
 		Expect(client).To(BeNil())
 		Expect(err.Error()).To(ContainSubstring("APP_ID"))
@@ -36,7 +36,7 @@ var _ = Describe("resolveAuth", func() {
 		GinkgoT().Setenv("PEM_KEY", "")
 
 		app := &application{}
-		client, err := app.resolveAuth(ctx)
+		client, _, err := app.resolveAuth(ctx)
 		Expect(err).To(HaveOccurred())
 		Expect(client).To(BeNil())
 		Expect(err.Error()).To(ContainSubstring("partial GitHub App config"))
@@ -53,7 +53,7 @@ var _ = Describe("resolveAuth", func() {
 			GinkgoT().Setenv("PEM_KEY", "")
 
 			app := &application{}
-			client, err := app.resolveAuth(ctx)
+			client, _, err := app.resolveAuth(ctx)
 			Expect(err).To(HaveOccurred())
 			Expect(client).To(BeNil())
 			Expect(err.Error()).To(ContainSubstring("partial GitHub App config"))

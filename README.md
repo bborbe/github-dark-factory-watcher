@@ -99,6 +99,9 @@ count). The agent's data source is the clone of the draft PR branch, not the bod
 | `STAGE` | yes | — | Deployment stage (`dev` or `prod`) |
 | `LISTEN` | no | `:9090` | HTTP listen address (`/healthz`, `/readiness`, `/metrics`, `/check`) |
 | `POLL_INTERVAL` | no | `5m` | Poll interval (Go duration string) |
+| `RUN_ONCE` | no | `false` | Run one poll cycle then exit (Kubernetes Job/CronJob shape). In this mode the registry is pushed to `PUSHGATEWAY_URL` at exit instead of serving `/metrics` |
+| `CLUSTER` | no | `nuke` | Cluster name stamped as the `cluster` label on `github_api_*` counters |
+| `PUSHGATEWAY_URL` | no | `http://pushgateway:9090` | Prometheus PushGateway URL for the run-once metrics push (in-cluster prod: `http://pushgateway.monitoring:9090`) |
 | `REPO_SCOPE` | no | `bborbe` | GitHub user or org to search for PRs |
 | `REPO_ALLOWLIST` | no | — | Comma-separated host-qualified repo allowlist (`host/owner/repo`); empty means allow-all |
 | `BACKFILL_DURATION` | no | `720h` (30d) | On cold start, backdate the initial cursor by this; empty disables |
@@ -154,6 +157,10 @@ controller and its own controller never sees it.
 | `github_dark_factory_watcher_published_total` | `status` (create / skipped / error) | task emission rate |
 | `github_dark_factory_watcher_repos_scanned_total` | — | sanity check on the scope filter |
 | `github_dark_factory_watcher_filter_skipped_total` | `reason` | per-reason skip visibility |
+| `github_api_calls_total` | `service`, `credential`, `bucket` (search / graphql / core), `outcome` (success / error), `cluster` | GitHub API calls by rate-limit bucket, derived from the request path |
+| `github_api_rate_limited_total` | `service`, `credential`, `bucket`, `class` (unclassified), `cluster` | GitHub API responses rejected by rate limiting |
+
+The `github_api_*` counters are shared cross-service metric names: the `service` label carries the origin, so they have no `github_dark_factory_watcher_` prefix. In run-once mode they reach Prometheus via the pushgateway push at exit; query by `service`/`credential` (a pushed `job` label arrives as `exported_job`).
 
 ## Development
 
