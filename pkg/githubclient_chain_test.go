@@ -43,7 +43,7 @@ var _ = Describe("NewGitHubClient transport chain", func() {
 			}),
 		}
 
-		pkg.NewGitHubClient(httpClient, "")
+		pkg.NewGitHubClient(httpClient, "", nil)
 
 		req, err := http.NewRequest(http.MethodGet, "https://api.github.com/repos/o/r", nil)
 		Expect(err).To(BeNil())
@@ -67,7 +67,7 @@ var _ = Describe("NewGitHubClient transport chain", func() {
 			}),
 		}
 
-		ghClient := pkg.NewGitHubClient(httpClient, "http://stub.invalid/")
+		ghClient := pkg.NewGitHubClient(httpClient, "http://stub.invalid/", nil)
 
 		_, err := ghClient.GetPRDetails(context.Background(), "o", "r", 1)
 		Expect(err).To(BeNil())

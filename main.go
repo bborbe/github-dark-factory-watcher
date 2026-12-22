@@ -32,7 +32,9 @@ import (
 	"github.com/getsentry/sentry-go"
 	"github.com/golang/glog"
 	"github.com/gorilla/mux"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"github.com/prometheus/client_golang/prometheus/push"
 
 	lib "github.com/bborbe/maintainer"
 	repoallowlist "github.com/bborbe/maintainer/repoallowlist"
@@ -104,12 +106,14 @@ type application struct {
 	Listen           string           `required:"false" arg:"listen"            env:"LISTEN"              usage:"HTTP listen address (healthz/readiness/metrics)"                                                                                                                 default:":9090"`
 	AppID            int64            `required:"false" arg:"app-id"            env:"APP_ID"              usage:"GitHub App ID (numeric); requires InstallationID + PEMKey to be set for App auth"`
 	InstallationID   int64            `required:"false" arg:"installation-id"   env:"INSTALLATION_ID"     usage:"GitHub App Installation ID (numeric)"`
-	PEMKey           string           `required:"false" arg:"pem-key"           env:"PEM_KEY"             usage:"GitHub App private key (PEM content from k8s Secret envFrom)"                                                                                                                     display:"length"`
+	PEMKey           string           `required:"false" arg:"pem-key"           env:"PEM_KEY"             usage:"GitHub App private key (PEM content from k8s Secret envFrom)"                                                                                                                                      display:"length"`
 	APIBaseURL       string           `required:"false" arg:"api-base-url"      env:"GITHUB_API_BASE_URL" usage:"GitHub API base URL override (empty = https://api.github.com); used to point the watcher at a stub"`
 	KafkaBrokers     libkafka.Brokers `required:"true"  arg:"kafka-brokers"     env:"KAFKA_BROKERS"       usage:"Comma-separated Kafka broker list"`
 	Stage            string           `required:"true"  arg:"stage"             env:"STAGE"               usage:"Deployment stage (dev|prod)"`
 	PollInterval     string           `required:"false" arg:"poll-interval"     env:"POLL_INTERVAL"       usage:"Poll interval (Go duration)"                                                                                                                                     default:"5m"`
 	RunOnce          bool             `required:"true"  arg:"run-once"          env:"RUN_ONCE"            usage:"run one poll cycle, then exit"                                                                                                                                   default:"false"`
+	Cluster          string           `required:"false" arg:"cluster"           env:"CLUSTER"             usage:"Cluster name stamped as the cluster label on github_api_* counters"                                                                                              default:"nuke"`
+	PushgatewayURL   string           `required:"false" arg:"pushgateway-url"   env:"PUSHGATEWAY_URL"     usage:"Prometheus PushGateway URL for the run-once metrics push"                                                                                                        default:"http://pushgateway:9090"`
 	RepoScope        string           `required:"false" arg:"repo-scope"        env:"REPO_SCOPE"          usage:"GitHub user/org scope"                                                                                                                                           default:"bborbe"`
 	BackfillDuration string           `required:"false" arg:"backfill-duration" env:"BACKFILL_DURATION"   usage:"On cold start, backdate the initial cursor by this duration (Go duration; empty disables)"                                                                       default:"720h"`
 	RepoAllowlist    string           `required:"false" arg:"repo-allowlist"    env:"REPO_ALLOWLIST"      usage:"Comma-separated host-qualified repo allowlist (host/owner/repo format); empty means allow-all"`
@@ -125,9 +129,9 @@ type application struct {
 }
 
 // resolveAuth determines the GitHub auth mode from environment variables and returns
-// an authenticated *http.Client. App auth requires APP_ID + INSTALLATION_ID + PEM_KEY
-// all set.
-func (a *application) resolveAuth(ctx context.Context) (*http.Client, error) {
+// an authenticated *http.Client together with the App id it authenticated as.
+// App auth requires APP_ID + INSTALLATION_ID + PEM_KEY all set.
+func (a *application) resolveAuth(ctx context.Context) (*http.Client, int64, error) {
 	appID := getEnvInt("APP_ID")
 	installationID := getEnvInt("INSTALLATION_ID")
 	pemKey := []byte(os.Getenv("PEM_KEY"))
@@ -145,7 +149,7 @@ func (a *application) resolveAuth(ctx context.Context) (*http.Client, error) {
 		if len(pemKey) == 0 {
 			missing = append(missing, "PEM_KEY")
 		}
-		return nil, errors.Errorf(
+		return nil, 0, errors.Errorf(
 			ctx,
 			"watcher auth: partial GitHub App config — missing %v; set all three or none",
 			missing,
@@ -153,7 +157,7 @@ func (a *application) resolveAuth(ctx context.Context) (*http.Client, error) {
 	}
 
 	if !appComplete {
-		return nil, errors.Errorf(
+		return nil, 0, errors.Errorf(
 			ctx,
 			"watcher auth: GitHub App credentials not configured — set APP_ID, INSTALLATION_ID, and PEM_KEY",
 		)
@@ -163,7 +167,11 @@ func (a *application) resolveAuth(ctx context.Context) (*http.Client, error) {
 		appID,
 		installationID,
 	)
-	return factory.CreateGitHubAppClient(ctx, appID, installationID, pemKey, a.APIBaseURL)
+	client, err := factory.CreateGitHubAppClient(ctx, appID, installationID, pemKey, a.APIBaseURL)
+	if err != nil {
+		return nil, 0, errors.Wrap(ctx, err, "create github app client")
+	}
+	return client, appID, nil
 }
 
 func (a *application) validateConfig(ctx context.Context) error {
@@ -240,13 +248,25 @@ func (a *application) Run(ctx context.Context, sentryClient libsentry.Client) er
 	}()
 	createSender := factory.CreateKafkaSender(syncProducer, a.TopicPrefix)
 
-	httpClient, err := a.resolveAuth(ctx)
+	httpClient, appID, err := a.resolveAuth(ctx)
 	if err != nil {
 		return errors.Wrap(ctx, err, "resolve auth")
 	}
 
-	ghClient := pkg.NewGitHubClient(httpClient, a.APIBaseURL)
-	metrics := pkg.NewMetrics(nil)
+	// In run-once mode (the prod CronJob) no HTTP server is started, so
+	// /metrics is never served; the registry is pushed to the pushgateway at
+	// process exit instead. Long-running mode keeps registering on the default
+	// registry, served from /metrics.
+	registerer, pushMetrics := a.metricsRegisterer(ctx)
+	defer pushMetrics()
+
+	metrics := pkg.NewMetrics(registerer)
+	apiMetrics := pkg.NewGitHubAPIMetrics(
+		registerer,
+		strconv.FormatInt(appID, 10),
+		a.Cluster,
+	)
+	ghClient := pkg.NewGitHubClient(httpClient, a.APIBaseURL, apiMetrics)
 
 	taskCfg := pkg.TaskConfig{
 		Stage:         a.Stage,
@@ -320,6 +340,32 @@ func (a *application) Run(ctx context.Context, sentryClient libsentry.Client) er
 		a.createHTTPServer(pollOnce),
 		commandConsumer,
 	)
+}
+
+// metricsRegisterer returns the registerer this run registers its metrics on
+// plus a cleanup that pushes them to the pushgateway at process exit. In
+// run-once mode (the prod CronJob) no HTTP server is started, so /metrics is
+// never served and the push is the only way the counters reach Prometheus. In
+// long-running mode the registerer is nil (the default registry, served from
+// /metrics) and the cleanup is a no-op.
+func (a *application) metricsRegisterer(ctx context.Context) (prometheus.Registerer, func()) {
+	if !a.RunOnce {
+		return nil, func() {}
+	}
+	pushRegistry := prometheus.NewRegistry()
+	pusher := push.New(a.PushgatewayURL, "github-dark-factory-watcher").
+		Collector(pushRegistry)
+	return pushRegistry, func() {
+		// The push runs after the run's ctx may already be cancelled (SIGTERM,
+		// teardown on the error path), so it gets its own bounded context.
+		pushCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		if err := pusher.PushContext(pushCtx); err != nil {
+			glog.Warningf("prometheus push failed url=%s: %v", a.PushgatewayURL, err)
+			return
+		}
+		glog.Infof("prometheus push completed url=%s", a.PushgatewayURL)
+	}
 }
 
 func (a *application) pollOnce(w pkg.Watcher) run.Func {
