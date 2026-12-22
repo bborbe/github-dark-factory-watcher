@@ -356,11 +356,15 @@ func (a *application) metricsRegisterer(ctx context.Context) (prometheus.Registe
 	pusher := push.New(a.PushgatewayURL, "github-dark-factory-watcher").
 		Collector(pushRegistry)
 	return pushRegistry, func() {
-		if err := pusher.PushContext(ctx); err != nil {
-			glog.Warningf("prometheus push failed: %v", err)
+		// The push runs after the run's ctx may already be cancelled (SIGTERM,
+		// teardown on the error path), so it gets its own bounded context.
+		pushCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		if err := pusher.PushContext(pushCtx); err != nil {
+			glog.Warningf("prometheus push failed url=%s: %v", a.PushgatewayURL, err)
 			return
 		}
-		glog.V(2).Infof("prometheus push completed")
+		glog.Infof("prometheus push completed url=%s", a.PushgatewayURL)
 	}
 }
 

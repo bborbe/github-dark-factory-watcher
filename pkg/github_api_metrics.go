@@ -67,13 +67,6 @@ type GitHubAPIMetrics interface {
 	IncGitHubAPIRateLimited(bucket string, class string)
 }
 
-type githubAPIMetrics struct {
-	callsTotal       *prometheus.CounterVec
-	rateLimitedTotal *prometheus.CounterVec
-	credential       string
-	cluster          string
-}
-
 // NewGitHubAPIMetrics returns a GitHubAPIMetrics registered against the given
 // registerer. Passing nil resolves to prometheus.DefaultRegisterer
 // (production long-running mode); the run-once path passes a fresh registry
@@ -133,6 +126,13 @@ func NewGitHubAPIMetrics(
 		).Add(0)
 	}
 	return m
+}
+
+type githubAPIMetrics struct {
+	callsTotal       *prometheus.CounterVec
+	rateLimitedTotal *prometheus.CounterVec
+	credential       string
+	cluster          string
 }
 
 func (m *githubAPIMetrics) IncGitHubAPICall(bucket string, outcome string) {
