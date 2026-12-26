@@ -5,6 +5,10 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+- chore: bump github.com/bborbe/agent to v0.159.1 so github.com/bborbe/vault-cli is no longer in go.mod (agent uses github.com/bborbe/vault)
+
 ## v0.9.0
 
 - feat: add per-caller `github_api_calls_total` and `github_api_rate_limited_total` counters (service, credential, bucket, outcome/class, cluster), with the bucket derived from the request path and every bounded label combination pre-initialised; in run-once mode the registry is pushed to the pushgateway at exit (`PUSHGATEWAY_URL`), and the new `CLUSTER` flag stamps the cluster label
