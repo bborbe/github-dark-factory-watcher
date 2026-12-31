@@ -258,7 +258,6 @@ func (a *application) Run(ctx context.Context, sentryClient libsentry.Client) er
 	// process exit instead. Long-running mode keeps registering on the default
 	// registry, served from /metrics.
 	registerer, pushMetrics := a.metricsRegisterer(ctx)
-	defer pushMetrics()
 
 	metrics := pkg.NewMetrics(registerer)
 	apiMetrics := pkg.NewGitHubAPIMetrics(
@@ -266,6 +265,7 @@ func (a *application) Run(ctx context.Context, sentryClient libsentry.Client) er
 		strconv.FormatInt(appID, 10),
 		a.Cluster,
 	)
+	defer pushMetrics(apiMetrics)
 	ghClient := pkg.NewGitHubClient(httpClient, a.APIBaseURL, apiMetrics)
 
 	taskCfg := pkg.TaskConfig{
@@ -348,18 +348,34 @@ func (a *application) Run(ctx context.Context, sentryClient libsentry.Client) er
 // never served and the push is the only way the counters reach Prometheus. In
 // long-running mode the registerer is nil (the default registry, served from
 // /metrics) and the cleanup is a no-op.
-func (a *application) metricsRegisterer(ctx context.Context) (prometheus.Registerer, func()) {
+func (a *application) metricsRegisterer(
+	ctx context.Context,
+) (prometheus.Registerer, func(pkg.GitHubAPIMetrics)) {
 	if !a.RunOnce {
-		return nil, func() {}
+		return nil, func(pkg.GitHubAPIMetrics) {}
 	}
 	pushRegistry := prometheus.NewRegistry()
 	pusher := push.New(a.PushgatewayURL, "github-dark-factory-watcher").
 		Collector(pushRegistry)
-	return pushRegistry, func() {
+	return pushRegistry, func(apiMetrics pkg.GitHubAPIMetrics) {
 		// The push runs after the run's ctx may already be cancelled (SIGTERM,
 		// teardown on the error path), so it gets its own bounded context.
 		pushCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
+		// The pushgateway replaces the group's series on every push, so the
+		// previous group's counter values are read back and added to this run's
+		// counters first: the pushed value is then cumulative across runs and
+		// increase() counts each run instead of reading a flat series. A failed
+		// read-back is logged and the run still pushes its own values.
+		if err := pkg.AccumulatePreviousGitHubAPICounters(
+			pushCtx, nil, a.PushgatewayURL, "github-dark-factory-watcher", apiMetrics,
+		); err != nil {
+			glog.Warningf(
+				"accumulate previous github api counters failed url=%s: %v",
+				a.PushgatewayURL,
+				err,
+			)
+		}
 		if err := pusher.PushContext(pushCtx); err != nil {
 			glog.Warningf("prometheus push failed url=%s: %v", a.PushgatewayURL, err)
 			return
