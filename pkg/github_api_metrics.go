@@ -5,9 +5,12 @@
 package pkg
 
 import (
+	"bytes"
+	"io"
 	"net/http"
 	"strings"
 
+	libhttp "github.com/bborbe/http"
 	"github.com/prometheus/client_golang/prometheus"
 )
 
@@ -24,9 +27,51 @@ const (
 	githubAPIOutcomeError   = "error"
 )
 
-// githubAPIRateLimitClassUnclassified is the only rate-limit class emitted
-// until a classification rule distinguishes primary from secondary limiting.
-const githubAPIRateLimitClassUnclassified = "unclassified"
+// Rate-limit class values reported on github_api_rate_limited_total. The class
+// is read from the response with the shared bborbe/http classifier;
+// unclassified is the fallback when the response carries no recognizable limit
+// signal.
+const (
+	githubAPIRateLimitClassPrimary      = "primary"
+	githubAPIRateLimitClassSecondary    = "secondary"
+	githubAPIRateLimitClassUnclassified = "unclassified"
+)
+
+// githubAPIRateLimitClasses lists every class value pre-initialised to zero.
+var githubAPIRateLimitClasses = []string{
+	githubAPIRateLimitClassPrimary,
+	githubAPIRateLimitClassSecondary,
+	githubAPIRateLimitClassUnclassified,
+}
+
+// rateLimitClass classifies resp with the shared GitHub rate-limit rule
+// (bborbe/http ClassifyRateLimitResponse). The response body is read into a
+// copy and restored so the caller still reads the full body.
+func rateLimitClass(resp *http.Response) string {
+	switch libhttp.ClassifyRateLimitResponse(resp, readAndRestoreBody(resp)) {
+	case libhttp.RateLimitClassPrimary:
+		return githubAPIRateLimitClassPrimary
+	case libhttp.RateLimitClassSecondary:
+		return githubAPIRateLimitClassSecondary
+	default:
+		return githubAPIRateLimitClassUnclassified
+	}
+}
+
+// readAndRestoreBody reads resp.Body to EOF and replaces it with a fresh
+// reader over the same bytes, so the caller still reads the full body.
+func readAndRestoreBody(resp *http.Response) []byte {
+	if resp == nil || resp.Body == nil {
+		return nil
+	}
+	body, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	resp.Body = io.NopCloser(bytes.NewReader(body))
+	if err != nil {
+		return nil
+	}
+	return body
+}
 
 // githubAPIServiceName identifies this watcher as the origin of the
 // cross-service github_api_* counters.
@@ -106,7 +151,7 @@ func NewGitHubAPIMetrics(
 		}, []string{"service", "credential", "bucket", "outcome", "cluster"}),
 		rateLimitedTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "github_api_rate_limited_total",
-			Help: "Total GitHub API responses rejected by rate limiting, by service, credential, request-path bucket, class and cluster. Counted when the status is 429, or 403 with X-RateLimit-Remaining: 0 or a Retry-After header; class is always unclassified until a classification rule exists.",
+			Help: "Total GitHub API responses rejected by rate limiting, by service, credential, request-path bucket, class and cluster. Counted when the status is 429, or 403 with X-RateLimit-Remaining: 0 or a Retry-After header; class is primary, secondary or unclassified from the shared bborbe/http classifier.",
 		}, []string{"service", "credential", "bucket", "class", "cluster"}),
 	}
 	registerer.MustRegister(m.callsTotal, m.rateLimitedTotal)
@@ -124,13 +169,15 @@ func NewGitHubAPIMetrics(
 				cluster,
 			).Add(0)
 		}
-		m.rateLimitedTotal.WithLabelValues(
-			githubAPIServiceName,
-			credential,
-			bucket,
-			githubAPIRateLimitClassUnclassified,
-			cluster,
-		).Add(0)
+		for _, class := range githubAPIRateLimitClasses {
+			m.rateLimitedTotal.WithLabelValues(
+				githubAPIServiceName,
+				credential,
+				bucket,
+				class,
+				cluster,
+			).Add(0)
+		}
 	}
 	return m
 }
@@ -218,7 +265,7 @@ func (t *githubAPIMetricsTransport) recordCall(
 	}
 	t.metrics.IncGitHubAPICall(bucket, outcome)
 	if isRateLimitedResponse(resp) {
-		t.metrics.IncGitHubAPIRateLimited(bucket, githubAPIRateLimitClassUnclassified)
+		t.metrics.IncGitHubAPIRateLimited(bucket, rateLimitClass(resp))
 	}
 }
 
